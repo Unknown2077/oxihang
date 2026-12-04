@@ -1,0 +1,22 @@
+[package]
+name = "oxihang"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/Unknown2077/oxihang"
+description = "Lightweight Linux low-memory and OOM prevention daemon written in Rust"
+keywords = ["oom", "linux", "memory", "daemon", "nohang"]
+categories = ["command-line-utilities", "os::linux-apis"]
+
+[dependencies]
+libc = "0.2"
+regex = "1"
+thiserror = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

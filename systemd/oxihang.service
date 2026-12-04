@@ -1,0 +1,54 @@
+[Unit]
+Description=oxihang lightweight low-memory and OOM prevention daemon
+# Refer to the oxihang README for configuration and command-execution semantics.
+Conflicts=oxihang-desktop.service
+After=sysinit.target
+
+[Service]
+ExecStart=/usr/local/bin/oxihang --monitor --config /etc/oxihang/oxihang.conf
+SyslogIdentifier=oxihang
+KillMode=mixed
+Restart=always
+RestartSec=0
+
+OOMScoreAdjust=-1000
+OOMPolicy=continue
+ManagedOOMPreference=omit
+
+CPUSchedulingResetOnFork=true
+RestrictRealtime=true
+
+TasksMax=64
+MemoryMin=8M
+MemoryLow=16M
+MemoryMax=64M
+MemorySwapMax=0
+
+UMask=0027
+ProtectSystem=strict
+# /proc/[pid]/exe and /cwd are read via readlink(2) so user processes match cleanly.
+# Comment out InaccessiblePaths if custom action scripts live under /home or /root.
+InaccessiblePaths=/home /root
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectHostname=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+LockPersonality=true
+PrivateTmp=true
+DeviceAllow=/dev/kmsg r
+DevicePolicy=closed
+
+# Capabilities:
+# CAP_KILL             deliver SIGTERM/SIGKILL to runaway processes
+# CAP_IPC_LOCK         mlockall() to stay resident under memory pressure
+# CAP_SYS_PTRACE       resolve /proc/[pid]/exe realpaths
+# CAP_DAC_READ_SEARCH  read /proc/[pid]/environ for rules and session discovery
+# CAP_SETUID/SETGID    per-thread credential drop for user session D-Bus pop-ups
+# CAP_SYSLOG           read /dev/kmsg for kernel OOM events
+CapabilityBoundingSet=CAP_KILL CAP_IPC_LOCK CAP_SYS_PTRACE \
+CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_SYSLOG
+
+[Install]
+WantedBy=multi-user.target
