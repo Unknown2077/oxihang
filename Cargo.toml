@@ -9,6 +9,7 @@ repository = "https://github.com/Unknown2077/oxihang"
 description = "Lightweight Linux low-memory and OOM prevention daemon written in Rust"
 keywords = ["oom", "linux", "memory", "daemon", "nohang"]
 categories = ["command-line-utilities", "os::linux-apis"]
+exclude = [".github/"]
 
 [dependencies]
 libc = "0.2"

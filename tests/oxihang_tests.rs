@@ -19,10 +19,11 @@ use oxihang::action::notify::{
     format_low_memory_warning, format_signal_notification, is_valid_session_socket,
     parse_unix_dbus_address,
 };
-use oxihang::cli::{CliAction, CliError, parse_args};
+use oxihang::cli::{CliAction, CliError, GenerateProfile, parse_args};
 use oxihang::config::{
-    BadnessField, BadnessRule, ConfigError, ExtraTableInfo, ScoringConfig, ThresholdValue,
-    format_config, parse_config_file, parse_config_str,
+    BadnessField, BadnessRule, ConfigError, ExtraTableInfo, GenerateError, ResolvedProfile,
+    ScoringConfig, SystemProbe, ThresholdValue, format_config, generate_config, parse_config_file,
+    parse_config_str, render_generated_config,
 };
 use oxihang::engine::monitor::{
     MonitorState, TriggerLevel, compute_sleep_duration, should_sample_psi,
@@ -2616,4 +2617,389 @@ fn signal_verification_exec_spawn_and_big_endian_dbus() {
     assert_eq!(decoded.msg_type, 2);
     assert_eq!(decoded.reply_serial, Some(42));
     assert_eq!(decoded.body, 99u32.to_be_bytes());
+}
+
+#[test]
+fn cli_parses_generate_config_variants_and_rejects_invalid_combinations() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+
+    assert_eq!(GenerateProfile::Auto.as_str(), "auto");
+    assert_eq!(GenerateProfile::Default.as_str(), "default");
+    assert_eq!(GenerateProfile::Desktop.as_str(), "desktop");
+
+    assert_eq!(
+        parse_args(vec!["--generate-config"]),
+        Ok(CliAction::GenerateConfig {
+            profile: GenerateProfile::Auto,
+            output_path: None,
+        })
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "auto"]),
+        Ok(CliAction::GenerateConfig {
+            profile: GenerateProfile::Auto,
+            output_path: None,
+        })
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config=auto"]),
+        Ok(CliAction::GenerateConfig {
+            profile: GenerateProfile::Auto,
+            output_path: None,
+        })
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "desktop"]),
+        Ok(CliAction::GenerateConfig {
+            profile: GenerateProfile::Desktop,
+            output_path: None,
+        })
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config=default", "-c", "/tmp/out.conf"]),
+        Ok(CliAction::GenerateConfig {
+            profile: GenerateProfile::Default,
+            output_path: Some(PathBuf::from("/tmp/out.conf")),
+        })
+    );
+    assert_eq!(
+        parse_args(vec!["-c", "/tmp/out.conf", "--generate-config"]),
+        Ok(CliAction::GenerateConfig {
+            profile: GenerateProfile::Auto,
+            output_path: Some(PathBuf::from("/tmp/out.conf")),
+        })
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "-c=/tmp/out.conf"]),
+        Ok(CliAction::GenerateConfig {
+            profile: GenerateProfile::Auto,
+            output_path: Some(PathBuf::from("/tmp/out.conf")),
+        })
+    );
+    let non_utf8_path = OsStr::from_bytes(b"/tmp/oxihang-\xff.conf").to_os_string();
+    assert_eq!(
+        parse_args(vec![
+            OsString::from("--generate-config"),
+            OsString::from("-c"),
+            non_utf8_path.clone(),
+        ]),
+        Ok(CliAction::GenerateConfig {
+            profile: GenerateProfile::Auto,
+            output_path: Some(PathBuf::from(non_utf8_path)),
+        })
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "--help"]),
+        Ok(CliAction::Help)
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "-v"]),
+        Err(CliError::UnexpectedArguments("-v".to_owned()))
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config=bogus"]),
+        Err(CliError::InvalidGenerateProfile("bogus".to_owned()))
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "bogus"]),
+        Err(CliError::InvalidGenerateProfile("bogus".to_owned()))
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", ""]),
+        Err(CliError::InvalidGenerateProfile(String::new()))
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config="]),
+        Err(CliError::InvalidGenerateProfile(String::new()))
+    );
+    let non_utf8_inline = OsStr::from_bytes(b"--generate-config=\xff").to_os_string();
+    assert!(matches!(
+        parse_args(vec![non_utf8_inline]),
+        Err(CliError::InvalidGenerateProfile(_))
+    ));
+    let non_utf8_arg = OsStr::from_bytes(b"\xff").to_os_string();
+    assert!(matches!(
+        parse_args(vec![OsString::from("--generate-config"), non_utf8_arg]),
+        Err(CliError::InvalidGenerateProfile(_))
+    ));
+    assert_eq!(
+        parse_args(vec!["--generate-config", "--generate-config"]),
+        Err(CliError::DuplicateFlag("--generate-config".to_owned()))
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "--generate-config=desktop"]),
+        Err(CliError::DuplicateFlag("--generate-config".to_owned()))
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "--generate-config", "bogus"]),
+        Err(CliError::DuplicateFlag("--generate-config".to_owned()))
+    );
+    assert_eq!(
+        parse_args(vec!["--check", "-c", "a.conf", "--generate-config=bogus"]),
+        Err(CliError::ConflictingModes)
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "--dry-run"]),
+        Err(CliError::DryRunWithoutMonitor)
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "--check", "-c", "a.conf"]),
+        Err(CliError::ConflictingModes)
+    );
+    assert_eq!(
+        parse_args(vec!["--generate-config", "-c"]),
+        Err(CliError::MissingConfigPath("-c".to_owned()))
+    );
+    assert_eq!(
+        parse_args(vec!["-c", "--generate-config"]),
+        Err(CliError::MissingConfigPath("-c".to_owned()))
+    );
+    assert_eq!(
+        parse_args(vec!["-c", "--generate-config=desktop"]),
+        Err(CliError::MissingConfigPath("-c".to_owned()))
+    );
+}
+
+#[test]
+fn generate_config_detects_desktop_zram_psi_and_headless_swapless() {
+    // 1. Desktop host with zram-only swap, PSI, Wayland compositor, and PipeWire audio.
+    let desktop_root = TestRoot::new("gen_desktop");
+    desktop_root.write(
+        "proc/meminfo",
+        "MemTotal:        8000000 kB\n\
+         MemFree:         1000000 kB\n\
+         MemAvailable:    4000000 kB\n\
+         SwapTotal:       8000000 kB\n\
+         SwapFree:        7000000 kB\n",
+    );
+    desktop_root.write(
+        "proc/swaps",
+        "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n\
+         /dev/zram0                              partition\t8000000\t\t1000000\t\t100\n",
+    );
+    desktop_root.write("sys/block/zram0/disksize", "8192000000\n");
+    desktop_root.write(
+        "proc/pressure/memory",
+        "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n\
+         full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+    );
+    desktop_root.write("proc/100/comm", "gnome-shell\n");
+    desktop_root.write("proc/101/comm", "noctalia\n");
+    desktop_root.write("proc/102/comm", "pipewire\n");
+    desktop_root.write("proc/103/comm", "pipewire-pulse\n");
+    desktop_root.write("proc/104/comm", "wireplumber\n");
+
+    let generated = generate_config(&desktop_root.sys_root(), GenerateProfile::Auto)
+        .expect("generate desktop config");
+    assert_eq!(generated.profile, ResolvedProfile::Desktop);
+    assert!(generated.probe.has_zram);
+    assert!(generated.probe.zram_only_swap);
+    assert!(generated.probe.psi_available);
+    assert!(generated.content.contains("zram_checking_enabled = True"));
+    assert!(generated.content.contains("psi_checking_enabled = True"));
+    assert!(
+        generated.content.contains(
+            "@BADNESS_ADJ_RE_NAME -300 /// ^(gnome\\-shell|noctalia|pipewire|pipewire\\-pulse|wireplumber)$"
+        ),
+        "{}",
+        generated.content
+    );
+    let parsed = parse_config_str(&generated.content, 8_000_000).expect("reparse generated");
+    assert!(parsed.zram.checking_enabled);
+    assert!(parsed.psi.checking_enabled);
+    assert!(parsed.notify.post_action_gui_notifications);
+    assert!(parsed.validation_warnings(8_000_000, 8_000_000).is_empty());
+
+    // Explicit `default` profile on the same host omits desktop notifications & desktop rules.
+    let explicit_default = generate_config(&desktop_root.sys_root(), GenerateProfile::Default)
+        .expect("generate explicit default");
+    assert_eq!(explicit_default.profile, ResolvedProfile::Default);
+    assert!(
+        !explicit_default
+            .content
+            .contains("@BADNESS_ADJ_RE_NAME -300")
+    );
+    let parsed_default = parse_config_str(&explicit_default.content, 8_000_000).expect("reparse");
+    assert!(!parsed_default.notify.post_action_gui_notifications);
+    assert!(parsed_default.zram.checking_enabled);
+
+    // 2. Mixed zram + disk swap with ZFS ARC sets zram_only_swap = false and notes ZFS.
+    let mixed_root = TestRoot::new("gen_mixed");
+    mixed_root.write(
+        "proc/meminfo",
+        "MemTotal:        8000000 kB\n\
+         MemFree:         1000000 kB\n\
+         MemAvailable:    4000000 kB\n\
+         SwapTotal:       8000000 kB\n\
+         SwapFree:        7000000 kB\n",
+    );
+    mixed_root.write(
+        "proc/swaps",
+        "Filename\tType\tSize\tUsed\tPriority\n\
+         /dev/zram0\tpartition\t4000000\t1000\t100\n\
+         /dev/nvme0n1p2\tpartition\t4000000\t0\t10\n",
+    );
+    mixed_root.write(
+        "proc/spl/kstat/zfs/arcstats",
+        "12 1 0x01 100 0 0 0\nname type data\nc_min 4 1048576\nsize 4 2097152\n",
+    );
+    mixed_root.write("proc/10/comm", "pipewire\n");
+    let mixed_gen =
+        generate_config(&mixed_root.sys_root(), GenerateProfile::Auto).expect("mixed config");
+    assert_eq!(mixed_gen.profile, ResolvedProfile::Default);
+    assert!(mixed_gen.probe.has_zram);
+    assert!(!mixed_gen.probe.zram_only_swap);
+    assert!(mixed_gen.probe.has_zfs);
+    assert!(mixed_gen.content.contains("(with zram)"));
+    assert!(mixed_gen.content.contains("ZFS ARC detected"));
+    assert!(mixed_gen.content.contains("zram_checking_enabled = True"));
+
+    // 3. Swapless host with readable PSI and non-swap zram disables both cleanly (zero warnings).
+    let server_root = TestRoot::new("gen_server");
+    server_root.write(
+        "proc/meminfo",
+        "MemTotal:       16777216 kB\n\
+         MemFree:         8000000 kB\n\
+         MemAvailable:   12000000 kB\n\
+         SwapTotal:             0 kB\n\
+         SwapFree:              0 kB\n",
+    );
+    server_root.write("sys/block/zram0/disksize", "1048576\n");
+    server_root.write(
+        "proc/pressure/memory",
+        "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n\
+         full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+    );
+    server_root.write("proc/200/comm", "sshd\n");
+
+    let srv_gen = generate_config(&server_root.sys_root(), GenerateProfile::Auto)
+        .expect("generate server config");
+    assert_eq!(srv_gen.profile, ResolvedProfile::Default);
+    assert!(srv_gen.probe.has_zram);
+    assert!(!srv_gen.probe.should_enable_zram());
+    assert!(srv_gen.probe.psi_available);
+    assert!(!srv_gen.probe.should_enable_psi());
+    assert!(srv_gen.content.contains("zram_checking_enabled = False"));
+    assert!(srv_gen.content.contains("psi_checking_enabled = False"));
+    assert!(srv_gen.content.contains("disabled (requires swap)"));
+    let parsed_srv = parse_config_str(&srv_gen.content, MEM_TOTAL_16G_KIB).expect("reparse server");
+    assert!(!parsed_srv.zram.checking_enabled);
+    assert!(!parsed_srv.psi.checking_enabled);
+    assert!(
+        parsed_srv
+            .validation_warnings(MEM_TOTAL_16G_KIB, 0)
+            .is_empty()
+    );
+
+    // Explicit desktop with no detected desktop processes omits the custom -300 rule cleanly.
+    let explicit_desk = generate_config(&server_root.sys_root(), GenerateProfile::Desktop)
+        .expect("explicit desktop");
+    assert_eq!(explicit_desk.profile, ResolvedProfile::Desktop);
+    assert!(!explicit_desk.content.contains("@BADNESS_ADJ_RE_NAME -300"));
+
+    // Direct library call with has_gui_env + malformed names filters empty/control entries safely.
+    let mut bad_names = std::collections::BTreeSet::new();
+    bad_names.insert(String::new());
+    bad_names.insert("bad\rname".to_owned());
+    bad_names.insert("bad\nname".to_owned());
+    bad_names.insert("niri".to_owned());
+    let custom_probe = SystemProbe {
+        mem_total_kib: MEM_TOTAL_16G_KIB,
+        swap_total_kib: 0,
+        has_zfs: false,
+        has_zram: false,
+        zram_only_swap: false,
+        psi_available: false,
+        has_gui_env: true,
+        desktop_session_procs: bad_names,
+        desktop_audio: std::collections::BTreeSet::new(),
+    };
+    let rendered_custom =
+        render_generated_config(GenerateProfile::Auto, &custom_probe).expect("render custom probe");
+    assert_eq!(rendered_custom.profile, ResolvedProfile::Desktop);
+    assert!(
+        rendered_custom
+            .content
+            .contains("@BADNESS_ADJ_RE_NAME -300 /// ^(niri)$")
+    );
+    assert!(!rendered_custom.content.contains('\r'));
+
+    // Missing /proc/meminfo fails with GenerateError::MemInfo.
+    let empty_root = TestRoot::new("gen_missing_meminfo");
+    assert!(matches!(
+        generate_config(&empty_root.sys_root(), GenerateProfile::Auto),
+        Err(GenerateError::MemInfo(_))
+    ));
+
+    // Malformed X11 DISPLAY strings are rejected in session discovery.
+    let bad_disp_root = TestRoot::new("bad_x11_display");
+    for (idx, disp) in [":+0", ":0.", ":0.invalid", ":0.0.0", ":10"]
+        .iter()
+        .enumerate()
+    {
+        let pid = 700 + idx;
+        bad_disp_root.write(
+            &format!("proc/{pid}/environ"),
+            &format!(
+                "HOME=/home/user\0DISPLAY={disp}\0DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\0"
+            ),
+        );
+        bad_disp_root.write(
+            &format!("proc/{pid}/status"),
+            "Name:\tapp\nState:\tS\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n",
+        );
+    }
+    assert!(discover_sessions(&bad_disp_root.sys_root(), 0).is_empty());
+
+    // 4. CLI binary: stdout mode, new file write, overwrite refusal, and dangling symlink refusal.
+    let bin = env!("CARGO_BIN_EXE_oxihang");
+    let stdout_run = std::process::Command::new(bin)
+        .args(["--generate-config", "default"])
+        .output()
+        .expect("run oxihang stdout");
+    assert!(stdout_run.status.success());
+    let stdout_text = String::from_utf8(stdout_run.stdout).expect("utf8 stdout");
+    assert!(stdout_text.starts_with("## Generated by oxihang --generate-config"));
+    parse_config_str(&stdout_text, MEM_TOTAL_16G_KIB).expect("stdout must be pure valid config");
+
+    let out_file = server_root.base.join("generated.conf");
+    let first = std::process::Command::new(bin)
+        .args(["--generate-config", "default", "-c"])
+        .arg(&out_file)
+        .output()
+        .expect("run oxihang --generate-config");
+    assert!(
+        first.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let written = fs::read_to_string(&out_file).expect("read generated file");
+    assert!(written.contains("Generated by oxihang --generate-config"));
+
+    let second = std::process::Command::new(bin)
+        .args(["--generate-config", "default", "-c"])
+        .arg(&out_file)
+        .output()
+        .expect("run oxihang overwrite check");
+    assert!(!second.status.success());
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        stderr.contains("Refusing to overwrite existing path"),
+        "unexpected stderr: {stderr}"
+    );
+
+    let symlink_target = server_root.base.join("should_not_exist.conf");
+    let dangling_link = server_root.base.join("dangling.conf");
+    std::os::unix::fs::symlink(&symlink_target, &dangling_link).expect("create dangling symlink");
+    let third = std::process::Command::new(bin)
+        .args(["--generate-config", "default", "-c"])
+        .arg(&dangling_link)
+        .output()
+        .expect("run oxihang dangling symlink check");
+    assert!(!third.status.success());
+    assert!(
+        !symlink_target.exists(),
+        "dangling symlink target must not be created"
+    );
 }

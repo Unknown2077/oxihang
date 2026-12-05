@@ -4,7 +4,7 @@ Lightweight Linux low-memory and OOM prevention daemon written in pure Rust, ins
 
 ## Features
 - **Tiny native Rust binary** (dynamically linked against glibc/libgcc, ~2.0 MiB stripped LTO release binary, ~2.5–4.0 MiB resident memory / `VmRSS`) with `mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT)` (reserves virtual `VmLck` on-fault without faulting unused pages) and persistent `/proc` file handles.
-- **Full `nohang.conf` compatibility** (`@BADNESS_ADJ_RE_*`, `@SOFT_ACTION_RE_*`, `@check_kmsg`, `%` and `M` thresholds, PSI and zram settings).
+- **Full `nohang.conf` compatibility** (`@BADNESS_ADJ_RE_*`, `@SOFT_ACTION_RE_*`, `@check_kmsg`, `%` and `M` thresholds, PSI and zram settings) plus built-in host-aware config generation (`--generate-config`).
 - **Multi-signal pressure detection**: RAM (`MemAvailable` + ZFS ARC reclaimable), Swap (`SwapFree`), Zram (`mm_stat` / `mem_used_total`), and Linux PSI (`/proc/pressure/memory` when swap is present, `SwapTotal > 0`) with sustained duration tracking.
 - **Race-free victim signaling**: Tracks victims by `(pid, starttime)` and signals via `pidfd_open` + `pidfd_send_signal` (falling back to verified `kill(2)` on older kernels), escalating `SIGTERM` -> `SIGKILL` after `max_soft_exit_time`.
 - **Kernel OOM watcher (`@check_kmsg`)**: Non-blocking `/dev/kmsg` reader thread with lock-free atomic timestamps preventing duplicate kills right after a kernel OOM event.
@@ -25,6 +25,10 @@ cargo build --release
 ## CLI Usage
 
 ```bash
+# Generate a host-tuned config (auto-detects zram, PSI, and active desktop session)
+./target/release/oxihang --generate-config
+./target/release/oxihang --generate-config desktop -c /tmp/oxihang-desktop.conf
+
 # Validate configuration (-c PATH, -c=PATH, -cPATH, --config PATH, or --config=PATH)
 ./target/release/oxihang --check --config=config/oxihang.conf
 ./target/release/oxihang --check -c config/oxihang-desktop.conf

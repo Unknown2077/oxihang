@@ -224,12 +224,23 @@ fn extract_gui_bus_from_environ(raw_environ: &[u8]) -> Option<DbusAddress> {
     if has_gui_display { dbus_address } else { None }
 }
 
-fn is_valid_x11_display(display: &str) -> bool {
-    let trimmed = display.split('.').next().unwrap_or("");
-    let Some(num_str) = trimmed.strip_prefix(':') else {
+pub(crate) fn is_valid_x11_display(display: &str) -> bool {
+    let Some(rest) = display.strip_prefix(':') else {
         return false;
     };
-    matches!(num_str.parse::<u32>(), Ok(num) if num < 10)
+    let (display_num, screen_num) = match rest.split_once('.') {
+        Some((disp, screen)) => (disp, Some(screen)),
+        None => (rest, None),
+    };
+    if display_num.is_empty() || !display_num.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if let Some(screen) = screen_num
+        && (screen.is_empty() || !screen.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    matches!(display_num.parse::<u32>(), Ok(num) if num < 10)
 }
 
 /// Cached, non-blocking desktop notifier using direct D-Bus Unix socket connections.

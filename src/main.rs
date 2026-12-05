@@ -1,4 +1,4 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 
 use oxihang::action::exec::{CommandRunner, inspect_command_template, split_command_args};
 use oxihang::action::notify::{Notifier, format_low_memory_warning};
-use oxihang::cli::{CliAction, HELP_TEXT, VERSION_STRING, parse_args};
-use oxihang::config::{BadnessField, Config, ExtraTableInfo, format_config, parse_config_file};
+use oxihang::cli::{CliAction, GenerateProfile, HELP_TEXT, VERSION_STRING, parse_args};
+use oxihang::config::{
+    BadnessField, Config, ExtraTableInfo, format_config, generate_config, parse_config_file,
+};
 use oxihang::engine::monitor::{
     Evaluation, MonitorState, TriggerLevel, compute_sleep_duration, should_sample_psi,
 };
@@ -59,6 +61,10 @@ fn main() -> ExitCode {
             config_path,
             dry_run,
         } => run_monitor(&config_path, dry_run, &logger),
+        CliAction::GenerateConfig {
+            profile,
+            output_path,
+        } => run_generate_config(profile, output_path.as_deref(), &logger),
     }
 }
 
@@ -227,6 +233,62 @@ fn emit_config_warnings(
             config.psi.path.display()
         ));
     }
+}
+
+fn run_generate_config(
+    profile: GenerateProfile,
+    output_path: Option<&Path>,
+    logger: &Logger,
+) -> ExitCode {
+    let root = SysRoot::system();
+    let generated = match generate_config(&root, profile) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            logger.error(&format!("Failed to generate config: {err}"));
+            return ExitCode::from(1);
+        }
+    };
+
+    let Some(path) = output_path else {
+        let mut stdout = io::stdout().lock();
+        if let Err(err) = stdout
+            .write_all(generated.content.as_bytes())
+            .and_then(|()| stdout.flush())
+            && err.kind() != io::ErrorKind::BrokenPipe
+        {
+            logger.error(&format!("Failed writing config to stdout: {err}"));
+            return ExitCode::from(1);
+        }
+        return ExitCode::SUCCESS;
+    };
+
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            logger.error(&format!(
+                "Refusing to overwrite existing path '{}'; remove it first or omit -c to print to stdout",
+                path.display()
+            ));
+            return ExitCode::from(1);
+        }
+        Err(err) => {
+            logger.error(&format!("Failed creating '{}': {err}", path.display()));
+            return ExitCode::from(1);
+        }
+    };
+
+    if let Err(err) = file.write_all(generated.content.as_bytes()) {
+        let _ = fs::remove_file(path);
+        logger.error(&format!("Failed writing '{}': {err}", path.display()));
+        return ExitCode::from(1);
+    }
+
+    logger.log(&format!(
+        "Generated {} config at {}",
+        generated.profile.as_str(),
+        display_config_path(path)
+    ));
+    ExitCode::SUCCESS
 }
 
 fn run_check(config_path: &Path, logger: &Logger) -> ExitCode {
